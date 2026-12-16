@@ -1,0 +1,6 @@
+node_modules/
+desktop/web/
+desktop/build/
+desktop/dist/
+desktop/bundle/
+__pycache__/
