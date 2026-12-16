@@ -1,0 +1,56 @@
+{
+  "name": "kivilcim",
+  "productName": "Kivilcim",
+  "version": "1.0.0",
+  "description": "Kıvılcım – Swarm Survivors",
+  "author": "Miava",
+  "license": "UNLICENSED",
+  "main": "main.js",
+  "scripts": {
+    "dist": "electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "33.2.1",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "com.miava.kivilcim",
+    "productName": "Kivilcim",
+    "copyright": "© 2026 Miava",
+    "files": [
+      "main.js",
+      "preload.js",
+      "web/**/*"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        "appx"
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Kivilcim-${version}-${arch}.${ext}"
+    },
+    "appx": {
+      "identityName": "Miava.KvlcmSwarmSurvivors",
+      "publisher": "CN=56422A55-C43A-4381-ABB4-1A8038EF31F5",
+      "publisherDisplayName": "Miava",
+      "applicationId": "Kivilcim",
+      "displayName": "Kıvılcım – Swarm Survivors",
+      "backgroundColor": "#0a0f22",
+      "showNameOnTiles": false,
+      "languages": [
+        "en-US",
+        "tr-TR",
+        "de-DE",
+        "es-ES",
+        "fr-FR",
+        "pt-BR",
+        "ru-RU"
+      ],
+      "minVersion": "10.0.17763.0",
+      "artifactName": "Kivilcim-Store-${version}.${ext}"
+    }
+  }
+}
