@@ -5,7 +5,7 @@ APP = os.environ.get('APP', 'http://localhost:8765/')
 OUT = os.environ.get('OUT', 'shots')
 LANGS = os.environ.get('LANGS', 'en,tr').split(',')
 SIZE = tuple(int(x) for x in os.environ.get('SIZE', '1920x1080').split('x'))
-SCENES = [('1-swarm', 'meadow'), ('2-boss', 'boss'), ('3-caves', 'cave'), ('4-volcano', 'volcano'), ('5-levelup', 'levelup'), ('6-heroes', 'chars'), ('7-upgrades', 'shop'), ('8-title', 'title'), ('bg-art', 'artbg')]
+SCENES = [('1-swarm', 'meadow'), ('2-boss', 'boss'), ('3-caves', 'cave'), ('4-volcano', 'volcano'), ('5-levelup', 'levelup'), ('6-heroes', 'chars'), ('7-upgrades', 'shop'), ('8-title', 'title'), ('9-lake', 'lake'), ('10-achievements', 'achs'), ('bg-art', 'artbg')]
 async def main():
     os.makedirs(OUT, exist_ok=True)
     async with async_playwright() as p:
