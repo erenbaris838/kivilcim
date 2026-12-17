@@ -32,9 +32,9 @@ canvas#c{position:fixed;inset:0;width:100vw;height:100vh;display:block}
 #banner.show{opacity:1;transform:translate(-50%,-50%) scale(1)}
 #pauseBtn{position:absolute;right:14px;top:50px;pointer-events:auto;width:44px;height:44px;border-radius:12px;border:1px solid rgba(255,255,255,.2);background:rgba(10,14,32,.6);color:#fff;font:900 16px var(--font);display:none}
 body.touch #pauseBtn{display:block}
-#ui{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto}
+#ui{position:fixed;inset:0;display:flex;align-items:safe center;justify-content:center;padding:16px;overflow:auto}
 #ui.dim{background:rgba(5,8,20,.55);backdrop-filter:blur(3px)}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:22px 24px;box-shadow:0 20px 60px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.06);max-width:min(940px,96vw);width:100%;max-height:94vh;overflow:auto}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:22px 24px;box-shadow:0 20px 60px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.06);max-width:min(940px,96vw);width:100%;max-height:calc(94vh / var(--uiz,1));overflow:auto}
 .panel.narrow{max-width:440px}
 .panel.menu{max-width:420px;background:rgba(10,15,34,.72)}
 h1.logo{margin:0;text-align:center;font:900 clamp(48px,9vw,86px)/1 var(--font);letter-spacing:1px;background:linear-gradient(180deg,#fff8d0,#ffd84a 45%,#ff8a3d);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 18px rgba(255,180,60,.55))}
