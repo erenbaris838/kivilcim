@@ -85,6 +85,8 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: /tmp/site
+      - name: Let the artifact list catch up
+        run: sleep 25
       - id: deployment
         uses: actions/deploy-pages@v5
 
