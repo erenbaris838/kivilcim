@@ -31,7 +31,7 @@ function noise(dur, v, freq, type = 'highpass', out = sfxGain, at = 0) {
   g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   s.connect(f); f.connect(g); g.connect(out); s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.02);
 }
-const GAP = { shoot: 0.07, hit: 0.035, kill: 0.04, gem: 0.025, hurt: 0.22, lance: 0.1, zap: 0.08, nova: 0.15, boom: 0.08, click: 0.03 };
+const GAP = { shoot: 0.07, hit: 0.035, kill: 0.04, gem: 0.025, hurt: 0.22, lance: 0.1, zap: 0.08, nova: 0.15, boom: 0.08, click: 0.03, disc: 0.12, mine: 0.07, lantern: 0.05 };
 function play(name) {
   if (!ac || ac.state !== 'running') return;
   const now = ac.currentTime; if (GAP[name] && now - (last[name] || -9) < GAP[name]) return; last[name] = now;
@@ -54,6 +54,11 @@ function play(name) {
     case 'click': tone(700, 700, 0.04, 'triangle', 0.05); break;
     case 'buy': [660, 880, 1320].forEach((f, i) => tone(f, f, 0.08, 'square', 0.04, sfxGain, i * 0.05)); break;
     case 'death': [440, 370, 311, 262, 196].forEach((f, i) => tone(f, f * 0.98, 0.3, 'triangle', 0.09, sfxGain, i * 0.16)); break;
+    case 'disc': noise(0.16, 0.05, 1800, 'bandpass'); tone(520, 900, 0.14, 'sine', 0.035); break;
+    case 'mine': noise(0.22, 0.11, 1200, 'lowpass'); tone(300, 90, 0.2, 'triangle', 0.07); break;
+    case 'lantern': [1568, 2093, 2637].forEach((f, i) => tone(f, f * 0.98, 0.12, 'sine', 0.05, sfxGain, i * 0.03)); noise(0.1, 0.05, 5000); break;
+    case 'clock': [1318, 988, 1318, 1760].forEach((f, i) => tone(f, f, 0.16, 'sine', 0.07, sfxGain, i * 0.08)); break;
+    case 'ach': [659, 784, 988, 1318].forEach((f, i) => tone(f, f, 0.2, 'triangle', 0.08, sfxGain, i * 0.09)); tone(1318, 1318, 0.5, 'sine', 0.05, sfxGain, 0.36); break;
     case 'win': [523, 523, 784, 784, 880, 1046, 1318, 1568].forEach((f, i) => tone(f, f, 0.22, 'triangle', 0.09, sfxGain, i * 0.11)); break;
   }
 }
@@ -63,7 +68,8 @@ const SONGS = [
   { bpm: 112, root: 45, prog: [0, 8, 3, 10], scale: [0, 3, 7, 10, 12, 15] },   // A minor, the meadow at night
   { bpm: 104, root: 47, prog: [0, 5, 8, 7], scale: [0, 3, 7, 12, 14, 15] },     // B minor, the crystal caves
   { bpm: 126, root: 43, prog: [0, 1, 8, 7], scale: [0, 1, 7, 10, 12, 13] },     // G phrygian, the volcano
-  { bpm: 92, root: 50, prog: [0, 7, 9, 5], scale: [0, 4, 7, 11, 12, 16] }       // D major, the menu
+  { bpm: 92, root: 50, prog: [0, 7, 9, 5], scale: [0, 4, 7, 11, 12, 16] },      // D major, the menu
+  { bpm: 98, root: 42, prog: [0, 3, 10, 5], scale: [0, 2, 3, 7, 10, 14] }       // F# minor, the frozen lake
 ];
 const mt = { on: false, song: 0, step: 0, next: 0, boss: false, timer: 0 };
 const midi = n => 440 * Math.pow(2, (n - 69) / 12);

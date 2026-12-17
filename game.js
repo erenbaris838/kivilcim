@@ -1,24 +1,26 @@
 // Kıvılcım – Swarm Survivors. Menus, input, saving and the main loop.
-import { WEAPONS, WEAPON_MAX, PASSIVES, STAGES, CHARS, SHOP, shopCost } from './data.js';
+import { WEAPONS, WEAPON_MAX, PASSIVES, STAGES, CHARS, SHOP, ACHS, shopCost } from './data.js';
 import { t, pickLang, setLang, lang, LANGS } from './i18n.js';
 import { SND } from './audio.js';
 import { R, newRun, step, setHooks, rollChoices, applyChoice, wStats } from './sim.js';
 import { initDraw, draw, resize, view, setQuality, heroIcon } from './draw.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 const DESKTOP = !!window.kvDesktop;
 let DEMO = !DESKTOP;                 // the website is a free demo; the Microsoft Store app is the full game
 const STORE_LIVE = false;            // flip once the paid Store listing is published
 const STORE_URL = 'https://apps.microsoft.com/detail/9N986Q6C9269';
-const NAMES = { spark: 'Kıvılcım', ember: 'Kor', frost: 'Ayaz', volt: 'Şimşek' };
+const NAMES = { spark: 'Kıvılcım', ember: 'Kor', frost: 'Ayaz', volt: 'Şimşek', luna: 'Ay', nur: 'Nur' };
+const STAGE_IC = { meadow: '🌙', cave: '💎', volcano: '🌋', lake: '🧊' };
 
 /* ---------------- saving ---------------- */
 const KEY = 'kivilcim:save';
-const fresh = () => ({ v: 1, coins: 0, shop: {}, unlocked: { chars: ['spark'], stages: ['meadow'] }, best: {}, wins: {}, stats: { kills: 0, runs: 0, wins: 0, bosses: 0, bestAny: 0 }, set: { music: 0.6, sfx: 0.8, shake: true, nums: true, lang: null } });
+const fresh = () => ({ v: 1, coins: 0, shop: {}, unlocked: { chars: ['spark'], stages: ['meadow'] }, best: {}, wins: {}, endBest: {}, ach: {}, seen: { w: [], e: [] },
+  stats: { kills: 0, runs: 0, wins: 0, bosses: 0, bestAny: 0, lanterns: 0, evos: 0, bestKills: 0, bestEvos: 0, bestLevel: 0, bestNoHit: 0, bestCoins: 0, bestSlots: 0 }, set: { music: 0.6, sfx: 0.8, shake: true, nums: true, lang: null } });
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || 'null');
-    if (s && s.v === 1) { const d = fresh(); return { ...d, ...s, unlocked: { ...d.unlocked, ...s.unlocked }, stats: { ...d.stats, ...s.stats }, set: { ...d.set, ...s.set } }; }
+    if (s && s.v === 1) { const d = fresh(); return { ...d, ...s, unlocked: { ...d.unlocked, ...s.unlocked }, seen: { ...d.seen, ...s.seen }, stats: { ...d.stats, ...s.stats }, set: { ...d.set, ...s.set } }; }
   } catch (e) { /* storage blocked */ }
   return fresh();
 }
@@ -33,10 +35,10 @@ const cv = $('c'), ui = $('ui'), hud = $('hud'), toastEl = $('toast'), bannerEl 
 initDraw(cv);
 const uiScale = () => document.documentElement.style.setProperty('--uiz', Math.max(1, Math.min(1.7, Math.min(innerWidth / 1280, innerHeight / 720))).toFixed(3));
 uiScale();
-addEventListener('resize', () => { resize(); uiScale(); });
+addEventListener('resize', () => { resize(); uiScale(); if (R && !R.attract) R.viewR = Math.max(900, view.viewR + 40); });
 
 let mode = 'menu', back = null, choices = [], pendingChest = null, autoplay = false, shotMode = false;
-const sel = { char: 'spark', stage: 'meadow' };
+const sel = { char: 'spark', stage: 'meadow', endless: false };
 const fmt = s => { s = Math.max(0, Math.floor(s)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -63,7 +65,10 @@ function attract() {
 /* ---------------- hooks from the simulation ---------------- */
 setHooks({
   boss: e => { if (R.attract || shotMode) return; banner(t('bossIn')); },
-  bossDead: e => { if (R.attract || shotMode) return; if (e.boss === 3) banner(t('final')); },
+  bossDead: e => { if (R.attract || shotMode) return; if (e.final && !R.endless) banner(t('felled', { b: t('b_boss' + e.boss) })); },
+  endless: e => { if (R.attract || shotMode) return; banner(t('endlessOn')); },
+  weapon: id => { if (!shotMode && !S.seen.w.includes(id)) S.seen.w.push(id); },
+  evolve: id => { if (!shotMode && !S.seen.e.includes(id)) S.seen.e.push(id); },
   chest: items => { if (R.attract || shotMode || autoplay === 'test') return; pendingChest = items; },
   revive: () => { if (!R.attract) toast(t('revived')); },
   end: won => { if (R.attract) { attract(); return; } if (autoplay === 'test') return; setTimeout(() => finishRun(won, false), won ? 200 : 900); },
@@ -101,6 +106,7 @@ function menu() {
     <div class="coinsline">🪙 ${S.coins}</div>
     <button class="btn primary" data-act="play">${esc(t('play'))}</button>
     <button class="btn" data-act="shop">${esc(t('shop'))}</button>
+    <div class="row"><button class="btn" data-act="achs">🏆 ${esc(t('ach'))}</button><button class="btn" data-act="coll">📖 ${esc(t('coll'))}</button></div>
     <div class="row"><button class="btn" data-act="records">${esc(t('stats'))}</button><button class="btn" data-act="settings">${esc(t('settings'))}</button></div>
     ${DEMO ? fullBtn() : ''}
     ${DESKTOP ? `<button class="btn" data-act="quit">${esc(t('quit'))}</button>` : ''}
@@ -115,7 +121,8 @@ const heroPics = {};
 const heroPic = id => heroPics[id] || (heroPics[id] = heroIcon(id, 96));
 function charLock(id) {
   const c = CHARS[id].unlock; if (!c) return '';
-  if (c.time) return t('uTime', { m: c.time / 60 }); if (c.kills) return t('uKills', { n: c.kills }); if (c.boss) return t('uBoss'); return '';
+  if (c.time) return t('uTime', { m: c.time / 60 }); if (c.kills) return t('uKills', { n: c.kills }); if (c.boss) return t('uBoss');
+  if (c.evo) return t('uEvo'); if (c.win) return t('uStageWin', { s: t('s_' + c.win) }); return '';
 }
 function stageLock(id) { const c = STAGES[id].unlock; if (!c) return ''; return c.win ? t('uStageWin', { s: t('s_' + c.stage) }) : t('uStageTime', { s: t('s_' + c.stage) }); }
 function chars() {
@@ -133,15 +140,18 @@ function chars() {
 }
 function stages() {
   back = chars;
+  const canEnd = !DEMO && Object.keys(S.wins).length > 0; if (!canEnd) sel.endless = false;
   const cards = Object.keys(STAGES).map(id => {
-    const open = S.unlocked.stages.includes(id) && !(DEMO && id !== 'meadow'), lock = DEMO && id !== 'meadow' ? t('fullOnly') : stageLock(id), best = S.best[id];
-    const sd = STAGES[id];
+    let open = S.unlocked.stages.includes(id) && !(DEMO && id !== 'meadow'), lock = DEMO && id !== 'meadow' ? t('fullOnly') : stageLock(id);
+    if (open && sel.endless && !S.wins[id]) { open = false; lock = t('endlessLock'); }
+    const sd = STAGES[id], best = sel.endless ? S.endBest[id] : S.best[id];
     return `<button class="card${sel.stage === id ? ' sel' : ''}" data-act="stage" data-v="${id}" ${open ? '' : 'disabled'} style="background:linear-gradient(180deg,${sd.ground2},${sd.ground})">
-      <div class="ic">${id === 'meadow' ? '🌙' : id === 'cave' ? '💎' : '🌋'}</div><div class="nm">${esc(t('s_' + id))}</div>
-      <div class="ds">${esc(t('sd_' + id))}</div>${best ? `<span class="tg">${esc(t('best', { t: fmt(best) }))}${S.wins[id] ? ' 👑' : ''}</span>` : ''}
+      <div class="ic">${STAGE_IC[id]}</div><div class="nm">${esc(t('s_' + id))}</div>
+      <div class="ds">${esc(t('sd_' + id))}</div>${best ? `<span class="tg">${sel.endless ? '∞ ' : ''}${esc(t('best', { t: fmt(best) }))}${!sel.endless && S.wins[id] ? ' 👑' : ''}</span>` : ''}
       ${open ? '' : `<div class="lock">🔒 ${esc(lock)}</div>`}</button>`;
   }).join('');
-  show(`<div class="panel"><h2>${esc(t('chooseStage'))}</h2><p class="howto">${esc(t('howto'))}</p><div class="cards">${cards}</div>
+  const endRow = canEnd ? `<div class="endrow"><span>🌌 ${esc(t('endless'))}</span><button class="toggle${sel.endless ? ' on' : ''}" data-act="toggle" data-v="endless" aria-pressed="${sel.endless}"></button></div><p class="small" style="margin:-4px 0 10px">${esc(t('endlessD'))}</p>` : '';
+  show(`<div class="panel"><h2>${esc(t('chooseStage'))}</h2><p class="howto">${esc(t('howto'))}</p>${endRow}<div class="cards">${cards}</div>
     <div class="row" style="margin-top:14px"><button class="btn" data-act="back" data-back>${esc(t('back'))}</button></div></div>`);
 }
 function shop() {
@@ -157,9 +167,74 @@ function shop() {
 }
 function records() {
   back = menu; const st = S.stats;
-  const rows = [[t('statRuns'), st.runs], [t('statWins'), st.wins], [t('statKills'), st.kills.toLocaleString()], ...Object.keys(STAGES).map(id => [t('s_' + id), S.best[id] ? fmt(S.best[id]) + (S.wins[id] ? ' 👑' : '') : '—'])];
+  const rows = [[t('statRuns'), st.runs], [t('statWins'), st.wins], [t('statKills'), st.kills.toLocaleString()], [t('statLanterns'), st.lanterns || 0], ...Object.keys(STAGES).map(id => [t('s_' + id), S.best[id] ? fmt(S.best[id]) + (S.wins[id] ? ' 👑' : '') : '—']),
+    ...Object.keys(STAGES).filter(id => S.endBest[id]).map(id => ['∞ ' + t('s_' + id), fmt(S.endBest[id])])];
   show(`<div class="panel narrow"><h2>${esc(t('stats'))}</h2><div class="res">${rows.map(([a, b]) => `<span>${esc(a)}</span><b>${esc(b)}</b>`).join('')}</div>
     <button class="btn" data-act="back" data-back>${esc(t('back'))}</button></div>`);
+}
+/* achievements and the collection */
+const maxOf = o => Math.max(0, ...Object.values(o || {}));
+function achVal(a, run) {
+  const st = S.stats;
+  switch (a.k) {
+    case 'runs': return st.runs;
+    case 'time': return Math.max(st.bestAny, run ? run.t : 0);
+    case 'win': return S.wins[a.s] ? 1 : 0;
+    case 'runKills': return Math.max(st.bestKills, run ? run.kills : 0);
+    case 'kills': return st.kills + (run ? run.kills : 0);
+    case 'runEvos': return Math.max(st.bestEvos, run ? run.evos : 0);
+    case 'seenEvos': return S.seen.e.length;
+    case 'level': return Math.max(st.bestLevel, run ? run.P.level : 0);
+    case 'bosses': return st.bosses + (run ? run.bossKills : 0);
+    case 'lanterns': return st.lanterns + (run ? run.lanterns : 0);
+    case 'nohit': return Math.max(st.bestNoHit, run ? run.t - run.lastHurt : 0);
+    case 'runCoins': return st.bestCoins;
+    case 'slots': return Math.max(st.bestSlots, run ? run.weapons.length : 0);
+    case 'shopMax': return Object.keys(SHOP).every(id => (S.shop[id] || 0) >= SHOP[id].max) ? 1 : 0;
+    case 'heroes': return S.unlocked.chars.length;
+    case 'endless': return Math.max(maxOf(S.endBest), run && run.endless ? run.t : 0);
+  }
+  return 0;
+}
+const achGoal = a => (a.k === 'win' || a.k === 'shopMax') ? 1 : a.n;
+function achDesc(a) {
+  if (a.k === 'win') return t('ad_win', { s: t('s_' + a.s) });
+  if (a.k === 'runEvos' && a.n === 1) return t('ad_evo1');
+  return t('ad_' + a.k, { n: a.n.toLocaleString(), m: Math.round(a.n / 60) });
+}
+// Pays out every achievement that is now reached. run is the live run (or null once its numbers are saved).
+function checkAch(run) {
+  if (shotMode || autoplay === 'test') return;
+  let got = false;
+  for (const a of ACHS) {
+    if (S.ach[a.id] || achVal(a, run) < achGoal(a)) continue;
+    S.ach[a.id] = 1; S.coins += a.c; got = true;
+    toast('🏆 ' + t('achGot', { x: t('a_' + a.id) }) + '  +' + a.c + ' 🪙'); SND.play('ach');
+  }
+  if (got) save();
+}
+function achs() {
+  back = menu; checkAch(null);
+  const done = ACHS.filter(a => S.ach[a.id]).length;
+  const rows = ACHS.map(a => {
+    const ok = !!S.ach[a.id], goal = achGoal(a), v = Math.min(goal, achVal(a, null)), pct = ok ? 100 : Math.floor(v / goal * 100);
+    const prog = goal > 1 && !ok ? `<div class="bar"><i style="width:${pct}%"></i></div><div class="pv">${a.k === 'time' || a.k === 'nohit' || a.k === 'endless' ? fmt(v) + ' / ' + fmt(goal) : Math.floor(v).toLocaleString() + ' / ' + goal.toLocaleString()}</div>` : '';
+    return `<div class="ach${ok ? ' ok' : ''}"><div class="ai">${ok ? '🏆' : '🔒'}</div><div class="at"><b>${esc(t('a_' + a.id))}</b><span>${esc(achDesc(a))}</span>${prog}</div><div class="ar">🪙 ${a.c}</div></div>`;
+  }).join('');
+  show(`<div class="panel"><h2>🏆 ${esc(t('ach'))} <span class="cnt">${done}/${ACHS.length}</span></h2><div class="achs">${rows}</div>
+    <div class="row" style="margin-top:14px"><button class="btn" data-act="back" data-back>${esc(t('back'))}</button></div></div>`);
+}
+function coll() {
+  back = menu;
+  const ids = Object.keys(WEAPONS), evos = S.seen.e.length;
+  const cards = ids.map(id => {
+    const W = WEAPONS[id], seen = S.seen.w.includes(id), evo = S.seen.e.includes(id), P = PASSIVES[W.evo];
+    if (!seen) return `<div class="card coll dim"><div class="ic">❔</div><div class="nm">${esc(t('unknown'))}</div></div>`;
+    return `<div class="card coll"><div class="ic">${W.icon}</div><div class="nm">${esc(t('w_' + id))}</div><div class="ds">${esc(t('wd_' + id))}</div>
+      <div class="evo${evo ? ' on' : ''}">${evo ? `<span class="tg evo">${esc(t('evoTag'))}</span> <b>${esc(t('e_' + id))}</b><div class="ds">${esc(t('ed_' + id))}</div>` : `<span class="tg">${esc(t('evoTag'))}</span> ${esc(t('evoWith', { p: P.icon + ' ' + t('p_' + W.evo) }))}`}</div></div>`;
+  }).join('');
+  show(`<div class="panel"><h2>📖 ${esc(t('coll'))}</h2><div class="small" style="margin:-8px 0 12px">${esc(t('collEvos', { n: evos, m: ids.length }))} · ${esc(t('collHint'))}</div><div class="cards">${cards}</div>
+    <div class="row" style="margin-top:14px"><button class="btn" data-act="back" data-back>${esc(t('back'))}</button></div></div>`);
 }
 function settings(from) {
   back = from || menu; const s = S.set;
@@ -227,15 +302,21 @@ function openChest(items) {
 function finishRun(won, demoEnd) {
   if (mode === 'over' || !R || R.attract) return;
   mode = 'over'; hud.hidden = true; stopSong(); SND.bossMusic(false); SND.suspend(false);
-  const secs = Math.floor(R.t), earned = Math.round(R.coins * R.st.coin) + Math.floor(secs / 6) + R.bossKills * 40 + (won ? 300 : 0);
-  S.coins += earned; S.stats.runs++; S.stats.kills += R.kills; S.stats.bosses += R.bossKills;
-  if (won) { S.stats.wins++; S.wins[R.stage] = true; }
-  const newBest = secs > (S.best[R.stage] || 0); if (newBest) S.best[R.stage] = secs;
-  S.stats.bestAny = Math.max(S.stats.bestAny, secs);
-  const un = unlockCheck(); save();
+  const beat = won || R.wonOnce;
+  const secs = Math.floor(R.t), earned = Math.round(R.coins * R.st.coin) + Math.floor(secs / 6) + R.bossKills * 40 + (beat ? 300 : 0);
+  const st = S.stats;
+  S.coins += earned; st.runs++; st.kills += R.kills; st.bosses += R.bossKills; st.lanterns += R.lanterns; st.evos += R.evos;
+  st.bestKills = Math.max(st.bestKills, R.kills); st.bestEvos = Math.max(st.bestEvos, R.evos); st.bestLevel = Math.max(st.bestLevel, R.P.level);
+  st.bestNoHit = Math.max(st.bestNoHit, R.t - R.lastHurt); st.bestCoins = Math.max(st.bestCoins, earned); st.bestSlots = Math.max(st.bestSlots, R.weapons.length);
+  if (beat) { st.wins++; S.wins[R.stage] = true; }
+  let newBest;
+  if (R.endless) { newBest = secs > (S.endBest[R.stage] || 0); if (newBest) S.endBest[R.stage] = secs; }
+  else { newBest = secs > (S.best[R.stage] || 0); if (newBest) S.best[R.stage] = secs; }
+  st.bestAny = Math.max(st.bestAny, Math.min(secs, 900));
+  const un = unlockCheck(); save(); checkAch(null);
   const dmg = Object.entries(R.dmgBy).filter(([k]) => WEAPONS[k]).sort((a, b) => b[1] - a[1]);
-  const title = won ? t('victory') : demoEnd ? t('demoEnd') : t('defeat');
-  show(`<div class="panel narrow"><h2>${won ? '👑 ' : ''}${esc(title)}</h2>
+  const title = won ? t('victory') : demoEnd ? t('demoEnd') : R.endless ? t('endless') : t('defeat');
+  show(`<div class="panel narrow"><h2>${won ? '👑 ' : R.endless ? '🌌 ' : ''}${esc(title)}</h2>
     ${demoEnd ? `<p class="howto">${esc(t('demoText'))}</p>` : ''}
     <div class="res"><span>${esc(t('time'))}</span><b>${fmt(secs)}${newBest && secs > 30 ? ' ⭐' : ''}</b><span>${esc(t('resLevel'))}</span><b>${R.P.level}</b><span>${esc(t('resKills'))}</span><b>${R.kills.toLocaleString()}</b><span>${esc(t('resCoins'))}</span><b>🪙 ${earned}</b></div>
     ${newBest && secs > 30 ? `<div class="coinsline" style="margin:0 0 8px">${esc(t('newBest'))}</div>` : ''}
@@ -249,7 +330,7 @@ function unlockCheck() {
   const out = [], st = S.stats;
   for (const id in CHARS) {
     const c = CHARS[id].unlock; if (!c || S.unlocked.chars.includes(id)) continue;
-    if ((c.time && st.bestAny >= c.time) || (c.kills && st.kills >= c.kills) || (c.boss && st.bosses >= c.boss)) { S.unlocked.chars.push(id); out.push(NAMES[id]); }
+    if ((c.time && st.bestAny >= c.time) || (c.kills && st.kills >= c.kills) || (c.boss && st.bosses >= c.boss) || (c.evo && st.evos >= c.evo) || (c.win && S.wins[c.win])) { S.unlocked.chars.push(id); out.push(NAMES[id]); }
   }
   for (const id in STAGES) {
     const c = STAGES[id].unlock; if (!c || S.unlocked.stages.includes(id)) continue;
@@ -261,7 +342,8 @@ function unlockCheck() {
 /* ---------------- actions ---------------- */
 function startRun() {
   SND.init(); SND.bossMusic(false);
-  newRun({ stage: sel.stage, char: sel.char, shop: S.shop, demo: DEMO });
+  newRun({ stage: sel.stage, char: sel.char, shop: S.shop, demo: DEMO, endless: sel.endless && !DEMO && !!S.wins[sel.stage] });
+  R.viewR = Math.max(900, view.viewR + 40); achT = 1;
   mode = 'play'; hideUI(); hud.hidden = false; slotSig = ''; playSong(STAGES[sel.stage].song); SND.suspend(false);
   last = performance.now();
 }
@@ -276,16 +358,19 @@ function act(a, v, el) {
     case 'stage': sel.stage = v; startRun(); break;
     case 'shop': shop(); break;
     case 'records': records(); break;
+    case 'achs': achs(); break;
+    case 'coll': coll(); break;
     case 'settings': settings(menu); break;
     case 'psettings': settings(pauseMenu); break;
     case 'back': (back || menu)(); break;
     case 'buy': {
       const lv = S.shop[v] || 0, cost = shopCost(v, lv);
-      if (lv < SHOP[v].max && S.coins >= cost) { S.coins -= cost; S.shop[v] = lv + 1; save(); SND.play('buy'); shop(); const n = ui.querySelector(`[data-v="${v}"]`); if (n && !n.disabled) focusEl(n); }
+      if (lv < SHOP[v].max && S.coins >= cost) { S.coins -= cost; S.shop[v] = lv + 1; save(); SND.play('buy'); checkAch(null); shop(); const n = ui.querySelector(`[data-v="${v}"]`); if (n && !n.disabled) focusEl(n); }
       break;
     }
     case 'toggle':
       if (v === 'fullscreen') { toggleFullscreen(); setTimeout(() => settings(back), 300); break; }
+      if (v === 'endless') { sel.endless = !sel.endless; stages(); const n = ui.querySelector('[data-v="endless"]'); if (n) focusEl(n); break; }
       S.set[v] = !S.set[v]; save(); el.classList.toggle('on', S.set[v]); break;
     case 'lang': S.set.lang = v; setLang(v); document.documentElement.lang = v; save(); settings(back); break;
     case 'resume': resume(); break;
@@ -395,7 +480,7 @@ function hudUpdate() {
   if (!R || R.attract || hud.hidden) return;
   $('xpfill').style.width = Math.min(100, R.P.xp / R.P.need * 100).toFixed(1) + '%';
   setText('lvl', t('level', { n: R.P.level }));
-  setText('timer', fmt(R.t));
+  setText('timer', (R.endless ? '∞ ' : '') + fmt(R.t));
   setText('kills', '💀 ' + R.kills.toLocaleString());
   setText('coins', '🪙 ' + R.coins);
   const sig = R.weapons.map(w => w.id + w.lv + (w.evo ? 'e' : '')).join() + '|' + Object.entries(R.passives).join();
@@ -410,7 +495,7 @@ function hudUpdate() {
 }
 
 /* ---------------- main loop ---------------- */
-let last = performance.now(), perfAcc = 0, perfN = 0, perfT = 0;
+let last = performance.now(), perfAcc = 0, perfN = 0, perfT = 0, achT = 1;
 function frame(now) {
   requestAnimationFrame(frame);
   let dt = (now - last) / 1000; last = now;
@@ -422,6 +507,7 @@ function frame(now) {
   if (!shotMode) {
     if (mode === 'play') {
       const [ix, iy] = moveInput(); step(dt, ix, iy, !!autoplay);
+      achT -= dt; if (achT <= 0 && R && !R.over) { achT = 1; checkAch(R); }
       if (R && !R.over && pendingChest) openChest(pendingChest);
       else if (R && !R.over && !R.won && R.P.pend > 0 && autoplay !== 'test') openLevel();
     } else if (mode === 'menu') {
@@ -463,7 +549,7 @@ window.__kv = {
   apply(c) { applyChoice(c); },
   shot(scene, o = {}) {
     DEMO = false; shotMode = false; hideUI(); hud.hidden = true; pendingChest = null; bannerT = 0; bannerEl.classList.remove('show'); toasts.length = 0; toastT = 0; toastEl.hidden = true;
-    S.unlocked = { chars: Object.keys(CHARS), stages: Object.keys(STAGES) }; S.coins = o.coins ?? 1240; S.best = { meadow: 900, cave: 655 }; S.wins = { meadow: true };
+    S.unlocked = { chars: Object.keys(CHARS), stages: Object.keys(STAGES) }; S.coins = o.coins ?? 1240; S.best = { meadow: 900, cave: 900, volcano: 655 }; S.wins = { meadow: true, cave: true }; S.ach = {};
     S.shop = { might: 3, health: 2, recovery: 1, speed: 1, magnet: 2, growth: 2, greed: 1 };
     const run = (stage, char, t0, build, sec) => {
       sel.stage = stage; sel.char = char; startRun(); R.god = true; R.t = t0; R.evI = 99; R.bossI = 99; R.eliteT = 999;
@@ -480,6 +566,8 @@ window.__kv = {
     else if (scene === 'boss') { run('meadow', 'frost', 300, [['w', 'frost', 6], ['w', 'bolt', 5], ['w', 'nova', 4], ['w', 'lance', 3], ['p', 'armor', 3], ['p', 'might', 2]], 4); shotMode = false; R.bossI = 0; R.t = 299.9; autoplay = 'test'; for (let i = 0; i < 260; i++) { step(1 / 30, 0, 0, true); R.P.pend = 0; } if (R.boss) { R.boss.x = R.P.x + 260; R.boss.y = R.P.y - 90; } step(1 / 30, 0, 0, true); autoplay = false; shotMode = true; hudCache = {}; }
     else if (scene === 'artbg') { run('cave', 'spark', 620, [['w', 'bolt', 8, true], ['w', 'orbit', 6], ['w', 'fireflies', 5], ['w', 'nova', 4], ['w', 'chain', 4], ['p', 'might', 3]], 14); hud.hidden = true; R.nums.length = 0; }
     else if (scene === 'levelup') { run('meadow', 'spark', 260, [['w', 'bolt', 4], ['w', 'orbit', 3], ['w', 'fireflies', 2], ['p', 'might', 1]], 8); shotMode = true; R.P.pend = 1; choices = [{ k: 'w', id: 'orbit' }, { k: 'w', id: 'chain' }, { k: 'p', id: 'haste' }]; mode = 'level'; renderLevel(); }
+    else if (scene === 'lake') run('lake', 'luna', 700, [['w', 'disc', 7, true], ['w', 'prism', 7, true], ['w', 'mine', 6], ['w', 'frost', 4], ['w', 'orbit', 3], ['p', 'wisdom', 3], ['p', 'echo', 2], ['p', 'tempo', 3], ['p', 'might', 3]], 14);
+    else if (scene === 'achs') { attract(); for (let i = 0; i < 200; i++) step(1 / 30, 0, 0, true); mode = 'menu'; ['first', 'surv5', 'surv10', 'meadow', 'cave', 'kills1k', 'evo1', 'evo3', 'lantern', 'slots', 'boss10', 'lv50', 'rich'].forEach(id => { S.ach[id] = 1; }); S.stats.kills = 61250; S.stats.lanterns = 50; S.stats.bestNoHit = 214; S.endBest = { meadow: 1015 }; S.seen = { w: Object.keys(WEAPONS), e: ['bolt', 'orbit', 'chain', 'disc', 'nova', 'prism'] }; shotMode = true; achs(); }
     else if (scene === 'chars') { attract(); for (let i = 0; i < 200; i++) step(1 / 30, 0, 0, true); mode = 'menu'; chars(); shotMode = true; }
     else if (scene === 'shop') { attract(); for (let i = 0; i < 200; i++) step(1 / 30, 0, 0, true); mode = 'menu'; shop(); shotMode = true; }
     hudUpdate();

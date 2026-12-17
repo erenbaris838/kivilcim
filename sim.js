@@ -1,5 +1,5 @@
 // Kıvılcım simulation: the run, the player, weapons, enemies, the spawner and pickups. No drawing here.
-import { WEAPONS, WEAPON_MAX, WEAPON_SLOTS, PASSIVE_SLOTS, PASSIVES, ENEMIES, WAVES, EVENTS, BOSSES, STAGES, CHARS, xpNeed } from './data.js';
+import { WEAPONS, WEAPON_MAX, WEAPON_SLOTS, PASSIVE_SLOTS, PASSIVES, ENEMIES, WAVES, EVENTS, BOSSES, LAKE_WAVES, LAKE_EVENTS, LAKE_BOSSES, STAGES, CHARS, xpNeed } from './data.js';
 import { SND } from './audio.js';
 
 const TAU = Math.PI * 2, rnd = Math.random;
@@ -31,16 +31,33 @@ function query(x, y, r, fn) {
 }
 function compact(a, keep) { let j = 0; for (let i = 0; i < a.length; i++) { const o = a[i]; if (keep(o)) a[j++] = o; } a.length = j; }
 
+/* ---------------- ice patches on the Frozen Lake (same layout every time) ---------------- */
+const ICE_C = 440;
+function hash(x, y) { let h = (x * 374761393 + y * 668265263) | 0; h = (h ^ (h >>> 13)) * 1274126177 | 0; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
+// Calls fn(x, y, rx, ry, seed) for every ice patch that may touch the box.
+export function icePatches(x0, y0, x1, y1, fn) {
+  for (let cx = Math.floor(x0 / ICE_C) - 1; cx <= Math.floor(x1 / ICE_C) + 1; cx++) for (let cy = Math.floor(y0 / ICE_C) - 1; cy <= Math.floor(y1 / ICE_C) + 1; cy++) {
+    if ((cx === 0 || cx === -1) && (cy === 0 || cy === -1)) continue; // never under the starting spot
+    if (hash(cx * 3 + 11, cy * 5 + 7) > 0.4) continue;
+    const x = cx * ICE_C + ICE_C * (0.25 + 0.5 * hash(cx + 31, cy)), y = cy * ICE_C + ICE_C * (0.25 + 0.5 * hash(cx, cy + 37));
+    const rx = 120 + 130 * hash(cx + 5, cy + 9), ry = rx * (0.55 + 0.35 * hash(cx + 13, cy + 3));
+    fn(x, y, rx, ry, hash(cx + 17, cy + 23));
+  }
+}
+function onIce(x, y) { let on = false; icePatches(x, y, x, y, (px, py, rx, ry) => { const dx = (x - px) / rx, dy = (y - py) / ry; if (dx * dx + dy * dy < 1) on = true; }); return on; }
+
 /* ---------------- run setup ---------------- */
 export function newRun(o) {
   const cd = CHARS[o.char] || CHARS.spark, sd = STAGES[o.stage] || STAGES.meadow;
   R = {
-    stage: o.stage, sd, char: o.char, cd, demo: !!o.demo, attract: !!o.attract, shop: o.shop || {},
-    t: 0, over: false, won: false, final: false, endT: 0, nid: 0, viewR: 900, god: false,
-    P: { x: 0, y: 0, r: 14, hp: 100, fx: 1, fy: 0, moving: false, inv: 0, hurt: 0, level: 1, xp: 0, need: xpNeed(1), pend: 0, revives: (o.shop || {}).revive || 0, rerolls: (o.shop || {}).reroll || 0 },
+    stage: o.stage, sd, char: o.char, cd, demo: !!o.demo, attract: !!o.attract, shop: o.shop || {}, endless: !!o.endless,
+    waves: sd.waves === 'lake' ? LAKE_WAVES : WAVES, events: sd.waves === 'lake' ? LAKE_EVENTS : EVENTS, bosses: sd.waves === 'lake' ? LAKE_BOSSES : BOSSES,
+    t: 0, over: false, won: false, wonOnce: false, final: false, endT: 0, nid: 0, viewR: 900, god: false, loop: 0, nextBoss: 0, bossCycle: 0,
+    P: { x: 0, y: 0, vx: 0, vy: 0, r: 14, hp: 100, fx: 1, fy: 0, moving: false, inv: 0, hurt: 0, slowT: 0, level: 1, xp: 0, need: xpNeed(1), pend: 0, revives: (o.shop || {}).revive || 0, rerolls: (o.shop || {}).reroll || 0 },
     weapons: [], passives: {}, st: null,
     enemies: [], proj: [], eproj: [], gems: [], drops: [], zones: [], fx: [], parts: [], nums: [],
-    kills: 0, coins: 0, bossKills: 0, dmgBy: {}, evI: 0, bossI: 0, eliteT: 120, spawnAcc: 0, boss: null, shake: 0, flash: 0, big: null, bombs: 0
+    kills: 0, coins: 0, bossKills: 0, dmgBy: {}, evI: 0, bossI: 0, eliteT: 120, spawnAcc: 0, boss: null, shake: 0, flash: 0, big: null, bombs: 0,
+    lanT: 8, lanterns: 0, evos: 0, lastHurt: 0
   };
   calcStats(); R.P.hp = R.st.maxHp;
   addWeapon(cd.weapon);
@@ -53,14 +70,16 @@ function calcStats() {
   R.st = {
     might: 1 + 0.1 * (p.might || 0) + 0.04 * (s.might || 0) + (b.might || 0),
     cd: Math.pow(0.93, p.haste || 0),
-    area: 1 + 0.1 * (p.reach || 0),
+    area: 1 + 0.1 * (p.reach || 0) + (b.area || 0),
     maxHp: 100 + 10 * (s.health || 0) + 20 * (p.vitality || 0),
     regen: 0.1 * (s.recovery || 0) + 0.15 * (p.vitality || 0),
     magnet: 70 * (1 + 0.3 * (p.magnet || 0) + 0.15 * (s.magnet || 0)),
     speed: 150 * (1 + 0.08 * (p.swift || 0) + 0.04 * (s.speed || 0) + (b.speed || 0)),
     crit: 0.05 + 0.08 * (p.luck || 0),
     coin: 1 + 0.1 * (s.greed || 0) + 0.1 * (p.luck || 0),
-    xp: 1 + 0.05 * (s.growth || 0),
+    xp: 1 + 0.05 * (s.growth || 0) + 0.08 * (p.wisdom || 0) + (b.xp || 0),
+    amount: p.echo || 0,
+    tempo: 1 + 0.1 * (p.tempo || 0),
     armor: (p.armor || 0) + (b.armor || 0),
     luck: p.luck || 0
   };
@@ -87,10 +106,13 @@ export function wStats(id, lv, evo) {
     case 'lance': s.both = true; s.area *= 1.5; s.dmg *= 1.5; break;
     case 'ember': s.burn = true; s.count += 1; break;
     case 'frost': s.area *= 1.5; s.freeze = 0.08; s.dmg *= 1.5; break;
+    case 'disc': s.count += 2; s.area *= 1.5; s.dmg *= 1.4; s.eclipse = true; break;
+    case 'prism': s.count += 2; s.area *= 1.3; s.dmg *= 1.4; s.rainbow = true; break;
+    case 'mine': s.count += 1; s.dmg *= 1.4; s.shards = 8; break;
   }
   return s;
 }
-function addWeapon(id) { const w = { id, lv: 1, evo: false, t: 0.4, ang: 0, pts: [], s: wStats(id, 1, false) }; R.weapons.push(w); R.dmgBy[id] = R.dmgBy[id] || 0; return w; }
+function addWeapon(id) { const w = { id, lv: 1, evo: false, t: 0.4, ang: 0, pts: [], s: wStats(id, 1, false) }; R.weapons.push(w); R.dmgBy[id] = R.dmgBy[id] || 0; if (!R.attract) emit('weapon', id); return w; }
 const weapon = id => R.weapons.find(w => w.id === id);
 export const canEvolve = w => w.lv >= WEAPON_MAX && !w.evo && (R.passives[WEAPONS[w.id].evo] || 0) > 0;
 
@@ -121,7 +143,7 @@ function openChest(count) {
   const items = [];
   for (let i = 0; i < count; i++) {
     const w = R.weapons.find(canEvolve);
-    if (w) { w.evo = true; w.s = wStats(w.id, w.lv, true); items.push({ k: 'evo', id: w.id }); continue; }
+    if (w) { w.evo = true; w.s = wStats(w.id, w.lv, true); items.push({ k: 'evo', id: w.id }); R.evos++; if (!R.attract) emit('evolve', w.id); continue; }
     const pool = rollChoices(4).filter(c => c.k === 'p' ? R.passives[c.id] : c.k === 'w' ? weapon(c.id) : false);
     const c = pool[0];
     if (c) { applyChoice(c); items.push(c); } else { R.coins += 25; items.push({ k: 'bag' }); }
@@ -133,16 +155,20 @@ function openChest(count) {
 function makeEnemy(type, x, y, o) {
   const E = ENEMIES[type], t = R.t, sd = R.sd;
   if (!E.boss && R.enemies.length >= 580) return null;
-  const hpMul = E.boss ? sd.hp : (1 + t / 240) * sd.hp, dmgMul = (E.boss ? 1 : 1 + t / 600) * sd.dmg;
+  // Past the 15 minutes of Endless Night everything keeps getting tougher.
+  const late = t > 900 ? 1 + (t - 900) / 200 : 1, lateD = t > 900 ? 1 + (t - 900) / 900 : 1;
+  const hpMul = E.prop ? 1 : E.boss ? sd.hp : (1 + t / 240) * sd.hp * late, dmgMul = (E.boss ? 1 : (1 + t / 600) * lateD) * sd.dmg;
   const e = { id: ++R.nid, type, x, y, kind: E.kind, color: E.color, r: E.r, hp: E.hp * hpMul, maxHp: E.hp * hpMul, spd: E.speed * (0.9 + rnd() * 0.2) * (E.boss ? 1 : 1 + t / 1800), dmg: E.dmg * dmgMul,
     xp: E.xp, hitCd: 0, flash: 0, slowT: 0, slow: 0, freezeT: 0, kx: 0, ky: 0, orbT: 0, burnT: 0, ph: rnd() * TAU, shoot: E.shoot || null, shootT: E.shoot ? 1 + rnd() * E.shoot.cd : 0,
-    boss: E.boss || 0, elite: false, dead: false, ghost: E.kind === 'ghost', split: E.split || null, flock: null, life: 0, a: [3, 3, 3] };
+    boss: E.boss || 0, elite: false, dead: false, ghost: E.kind === 'ghost', split: E.split || null, flock: null, life: 0, a: [3, 3, 3],
+    prop: !!E.prop, charge: !!E.charge, dashT: E.charge ? 2 + rnd() * 3 : 0, wind: 0, dash: 0, prT: 0 };
+  if (E.prop) e.spd = 0;
   if (o && o.elite) { e.elite = true; e.hp *= 14; e.maxHp = e.hp; e.r *= 1.5; e.dmg *= 1.4; e.xp *= 8; e.spd *= 0.95; }
   R.enemies.push(e); return e;
 }
 function edgePoint(spread) { const a = rnd() * TAU, d = R.viewR + 30 + rnd() * (spread || 90); return [R.P.x + Math.cos(a) * d, R.P.y + Math.sin(a) * d]; }
 function pickW(w) { let s = 0; for (const k in w) s += w[k]; let r = rnd() * s; for (const k in w) { r -= w[k]; if (r <= 0) return k; } return Object.keys(w)[0]; }
-function curWave() { const m = R.t / 60; let wv = WAVES[0]; for (const w of WAVES) if (m >= w.at) wv = w; return wv; }
+function curWave() { const m = R.t / 60; let wv = R.waves[0]; for (const w of R.waves) if (m >= w.at) wv = w; return wv; }
 
 function spawner(dt) {
   const t = R.t, m = t / 60, wave = curWave();
@@ -152,8 +178,17 @@ function spawner(dt) {
     R.spawnAcc += dt * (2 + (target - alive) * 1.6);
     while (R.spawnAcc >= 1) { R.spawnAcc--; const [x, y] = edgePoint(); makeEnemy(pickW(wave.w), x, y); }
   }
-  while (R.evI < EVENTS.length && m >= EVENTS[R.evI].at) doEvent(EVENTS[R.evI++]);
-  while (R.bossI < BOSSES.length && m >= BOSSES[R.bossI].at) spawnBoss(BOSSES[R.bossI++]);
+  while (R.evI < R.events.length && m >= R.events[R.evI].at) doEvent(R.events[R.evI++]);
+  while (R.bossI < R.bosses.length && m >= R.bosses[R.bossI].at) spawnBoss(R.bosses[R.bossI++]);
+  // Endless Night: after the final boss, the bosses keep coming back, stronger each time.
+  if (R.endless && R.wonOnce && !R.boss && t >= R.nextBoss) { const b = R.bosses[R.bossCycle++ % R.bosses.length]; spawnBoss({ type: b.type }); R.nextBoss = t + 150; }
+  // Lanterns to break for treats.
+  R.lanT -= dt;
+  if (R.lanT <= 0) {
+    R.lanT = 20 + rnd() * 10;
+    let n = 0; for (const e of R.enemies) if (e.prop) n++;
+    if (n < 3) { const a = rnd() * TAU, d = R.viewR * (0.45 + rnd() * 0.4); makeEnemy('lantern', R.P.x + Math.cos(a) * d, R.P.y + Math.sin(a) * d); }
+  }
   R.eliteT -= dt;
   if (R.eliteT <= 0) {
     R.eliteT = 60;
@@ -177,7 +212,9 @@ function doEvent(ev) {
 }
 function spawnBoss(b) {
   const [x, y] = edgePoint(10), e = makeEnemy(b.type, x, y);
-  e.sumT = 4; e.dashT = 3; e.dash = 0; e.wind = 0; e.ringT = 5;
+  e.sumT = 4; e.dashT = 3; e.dash = 0; e.wind = 0; e.ringT = 5; e.spiral = 0; e.spT = 0; e.spA = 0;
+  e.final = !!b.final;
+  if (R.loop) { const k = 1 + R.loop * 0.7 + Math.max(0, R.t - 900) / 500; e.hp *= k; e.maxHp = e.hp; e.dmg *= 1 + R.loop * 0.15; }
   R.boss = e; if (b.final) R.final = true;
   emit('boss', e); sfx('boss'); if (!R.attract) SND.bossMusic(true);
 }
@@ -190,13 +227,23 @@ function bossAI(e, dt, dx, dy, d) {
   } else if (e.boss === 2) {
     if (e.sumT <= 0) { e.sumT = 8; for (let i = 0; i < 6; i++) makeEnemy('bat', e.x + (rnd() - 0.5) * 120, e.y + (rnd() - 0.5) * 120); }
     if (e.dashT <= 0) { e.dashT = 4.6; e.wind = 0.75; e.dashSp = 380; e.dashLen = 0.6; }
-  } else {
+  } else if (e.boss === 3) {
     e.ringT -= dt;
     if (e.ringT <= 0) { e.ringT = 6; for (let i = 0; i < 18; i++) { const a = i / 18 * TAU + e.ph; eshot(e, Math.cos(a), Math.sin(a), 150, e.shoot.dmg); } }
     if (e.sumT <= 0) { e.sumT = 9; for (let i = 0; i < 6; i++) { const a = i / 6 * TAU; makeEnemy('ghost', e.x + Math.cos(a) * 110, e.y + Math.sin(a) * 110); } }
+  } else {
+    // The Frost Giant: an ice spiral, charges and a guard of yetis and wisps.
+    e.ringT -= dt;
+    if (e.ringT <= 0) { e.ringT = 8; e.spiral = 3; }
+    if (e.spiral > 0) {
+      e.spiral -= dt; e.spT -= dt;
+      if (e.spT <= 0) { e.spT = 0.14; e.spA += 0.42; for (let k = 0; k < 3; k++) { const a = e.spA + k * TAU / 3; eshot(e, Math.cos(a), Math.sin(a), 140, e.shoot.dmg, true); } }
+    }
+    if (e.sumT <= 0) { e.sumT = 10; for (let i = 0; i < 2; i++) makeEnemy('yeti', e.x + (rnd() - 0.5) * 160, e.y + (rnd() - 0.5) * 160); for (let i = 0; i < 4; i++) { const a = i / 4 * TAU; makeEnemy('wisp', e.x + Math.cos(a) * 120, e.y + Math.sin(a) * 120); } }
+    if (e.dashT <= 0 && e.spiral <= 0) { e.dashT = 6; e.wind = 0.8; e.dashSp = 340; e.dashLen = 0.7; }
   }
 }
-function eshot(e, ux, uy, sp, dmg) { R.eproj.push({ x: e.x + ux * e.r, y: e.y + uy * e.r, vx: ux * sp, vy: uy * sp, r: 7, dmg: dmg * R.sd.dmg * (e.boss ? 1 : 1 + R.t / 600), life: 6, c: e.color }); }
+function eshot(e, ux, uy, sp, dmg, ice) { R.eproj.push({ x: e.x + ux * e.r, y: e.y + uy * e.r, vx: ux * sp, vy: uy * sp, r: 7, dmg: dmg * R.sd.dmg * (e.boss ? 1 : 1 + R.t / 600), life: 6, c: e.color, ice: !!(ice || (e.shoot && e.shoot.ice)) }); }
 
 function updateEnemies(dt) {
   const P = R.P, far = R.viewR * 1.9, far2 = far * far;
@@ -204,6 +251,7 @@ function updateEnemies(dt) {
     if (e.dead) continue;
     e.flash = Math.max(0, e.flash - dt); e.hitCd -= dt; e.slowT -= dt; e.freezeT -= dt; e.life += dt;
     let dx = P.x - e.x, dy = P.y - e.y; const d = Math.hypot(dx, dy) || 1;
+    if (e.prop) { if (d * d > far2 * 1.4) e.dead = true; continue; }
     if (e.flock) {
       e.x += e.flock[0] * dt; e.y += e.flock[1] * dt;
       if (e.life > 4 && d > R.viewR * 2.2) e.dead = true;
@@ -217,6 +265,7 @@ function updateEnemies(dt) {
       if (e.boss && d > 360) sp *= 2.4; // bosses never lose track of you
       let ux = dx / d, uy = dy / d;
       if (e.boss) bossAI(e, dt, dx, dy, d);
+      else if (e.charge && d < 430 && e.wind <= 0 && e.dash <= 0 && e.freezeT <= 0) { e.dashT -= dt; if (e.dashT <= 0) { e.dashT = 4.5 + rnd() * 1.5; e.wind = 0.6; e.dashSp = 330; e.dashLen = 0.55; } }
       if (e.wind > 0) { e.wind -= dt; e.aimX = dx / d; e.aimY = dy / d; if (e.wind <= 0) { e.dash = e.dashLen; e.dvx = e.aimX * e.dashSp; e.dvy = e.aimY * e.dashSp; } }
       else if (e.dash > 0) { e.dash -= dt; if (e.freezeT <= 0) { e.x += e.dvx * dt; e.y += e.dvy * dt; } }
       else {
@@ -228,7 +277,7 @@ function updateEnemies(dt) {
         e.shootT -= dt;
         if (e.shootT <= 0 && d < e.shoot.range) {
           e.shootT = e.shoot.cd;
-          if (e.boss === 3) for (let i = -2; i <= 2; i++) { const a = Math.atan2(dy, dx) + i * 0.16; eshot(e, Math.cos(a), Math.sin(a), e.shoot.speed, e.shoot.dmg); }
+          if (e.boss === 3 || e.boss === 4) for (let i = -2; i <= 2; i++) { const a = Math.atan2(dy, dx) + i * 0.16; eshot(e, Math.cos(a), Math.sin(a), e.shoot.speed, e.shoot.dmg); }
           else eshot(e, dx / d, dy / d, e.shoot.speed, e.shoot.dmg);
         }
       }
@@ -237,9 +286,9 @@ function updateEnemies(dt) {
   }
   // Keep the swarm from stacking into one blob.
   for (const e of R.enemies) {
-    if (e.dead || e.ghost || e.flock) continue;
+    if (e.dead || e.ghost || e.flock || e.prop) continue;
     query(e.x, e.y, e.r + 30, o => {
-      if (o.id <= e.id || o.ghost || o.flock) return;
+      if (o.id <= e.id || o.ghost || o.flock || o.prop) return;
       const dx = o.x - e.x, dy = o.y - e.y, rr = e.r + o.r, d2 = dx * dx + dy * dy;
       if (d2 >= rr * rr || d2 === 0) return;
       const d = Math.sqrt(d2), push = (rr - d) * 0.5, me = e.r * e.r * (e.boss ? 40 : 1), mo = o.r * o.r * (o.boss ? 40 : 1), f = 1 / (me + mo);
@@ -254,14 +303,21 @@ function hit(e, dmg, wid, kb, ax, ay) {
   if (e.dead) return;
   const crit = rnd() < R.st.crit; if (crit) dmg *= 2;
   dmg = Math.max(1, dmg);
-  R.dmgBy[wid] = (R.dmgBy[wid] || 0) + Math.min(dmg, e.hp);
+  if (!e.prop) R.dmgBy[wid] = (R.dmgBy[wid] || 0) + Math.min(dmg, e.hp);
   e.hp -= dmg; e.flash = 0.09;
-  if (kb && !e.boss) { const k = kb * (e.elite ? 0.25 : 1); e.kx += ax * k; e.ky += ay * k; }
+  if (kb && !e.boss && !e.prop) { const k = kb * (e.elite ? 0.25 : 1); e.kx += ax * k; e.ky += ay * k; }
   if (R.nums.length < 90) R.nums.push({ x: e.x + (rnd() - 0.5) * 10, y: e.y - e.r, v: Math.round(dmg), t: 0.7, crit });
   if (e.hp <= 0) kill(e); else sfx('hit');
 }
+const TREATS = [['coin', 38], ['heart', 24], ['magnet', 14], ['clock', 12], ['bomb', 8], ['chest', 4]];
 function kill(e) {
   if (e.dead) return;
+  if (e.prop) {
+    e.dead = true; R.lanterns++; burst(e.x, e.y, '#ffcf6b', 16, 200); sfx('lantern');
+    const k = pickW(Object.fromEntries(TREATS));
+    if (k === 'coin') for (let i = 0; i < 5; i++) drop('coin', e.x + (rnd() - 0.5) * 40, e.y + (rnd() - 0.5) * 40, 1); else drop(k, e.x, e.y, 1);
+    return;
+  }
   e.dead = true; R.kills++;
   burst(e.x, e.y, e.color, e.boss ? 70 : e.elite ? 26 : 5, e.boss ? 380 : 160);
   if (e.boss) {
@@ -270,7 +326,10 @@ function kill(e) {
     for (let i = 0; i < 18; i++) drop('coin', e.x + (rnd() - 0.5) * 120, e.y + (rnd() - 0.5) * 120, 1);
     if (R.boss === e) { R.boss = null; if (!R.attract) SND.bossMusic(false); }
     sfx('boom'); emit('bossDead', e);
-    if (e.boss === 3) { R.won = true; R.endT = 1.6; sfx('win'); }
+    if (e.final) {
+      if (R.endless) { R.wonOnce = true; R.final = false; R.loop++; R.nextBoss = R.t + 150; sfx('win'); emit('endless', e); }
+      else { R.won = true; R.wonOnce = true; R.endT = 1.6; sfx('win'); }
+    }
   } else if (e.elite) { drop('chest', e.x, e.y, rnd() < 0.1 + 0.08 * R.st.luck ? 3 : 1); for (let i = 0; i < 4; i++) drop('coin', e.x + (rnd() - 0.5) * 60, e.y + (rnd() - 0.5) * 60, 1); sfx('boom'); }
   gem(e.x, e.y, Math.round(e.xp * (1 + R.t / 450)));
   const cc = 0.045 * R.st.coin; if (rnd() < cc) drop('coin', e.x, e.y, 1);
@@ -298,7 +357,7 @@ function drop(k, x, y, v) { R.drops.push({ k, x, y, v, mag: false, sp: 0, ph: rn
 function nearestN(x, y, maxR, n) {
   const out = [], ds = [], m2 = maxR * maxR;
   for (const e of R.enemies) {
-    if (e.dead) continue;
+    if (e.dead || e.prop) continue;
     const dx = e.x - x, dy = e.y - y, d2 = dx * dx + dy * dy; if (d2 > m2) continue;
     if (out.length < n || d2 < ds[ds.length - 1]) {
       let i = out.length; while (i > 0 && ds[i - 1] > d2) i--;
@@ -314,13 +373,13 @@ function fire(w) {
   const s = w.s, P = R.P, st = R.st, dm = s.dmg * st.might, A = s.area * st.area;
   switch (w.id) {
     case 'bolt': {
-      const tg = nearestN(P.x, P.y, 650, s.count);
+      const n = s.count + st.amount, tg = nearestN(P.x, P.y, 650, n);
       if (!tg.length) { w.t = 0.15; return; }
-      for (let i = 0; i < s.count; i++) {
+      for (let i = 0; i < n; i++) {
         const e = tg[i % tg.length], a = Math.atan2(e.y - P.y, e.x - P.x) + (i >= tg.length ? (rnd() - 0.5) * 0.5 : 0);
-        shoot(w, a, s.speed, 6 * A, dm, s.pierce, s.dur);
+        shoot(w, a, s.speed * st.tempo, 6 * A, dm, s.pierce, s.dur * st.tempo);
       }
-      if (s.ring) for (let i = 0; i < s.ring; i++) shoot(w, i / s.ring * TAU + R.t, s.speed * 0.8, 5 * A, dm * 0.6, 1, s.dur * 0.7, 'star');
+      if (s.ring) for (let i = 0; i < s.ring; i++) shoot(w, i / s.ring * TAU + R.t, s.speed * 0.8 * st.tempo, 5 * A, dm * 0.6, 1, s.dur * 0.7 * st.tempo, 'star');
       sfx('shoot'); break;
     }
     case 'nova': {
@@ -333,18 +392,18 @@ function fire(w) {
     case 'chain': {
       const first = nearestN(P.x, P.y, 420, 1)[0]; if (!first) { w.t = 0.2; return; }
       const pts = [P.x, P.y], done = new Set(); let cur = first;
-      for (let j = 0; j < s.count && cur; j++) {
+      for (let j = 0; j < s.count + st.amount && cur; j++) {
         done.add(cur.id); pts.push(cur.x, cur.y);
         for (let m = 0; m < (s.mult || 1); m++) hit(cur, dm, 'chain', 40, 0, 0);
         let best = null, bd = 180 * 180;
-        query(cur.x, cur.y, 180, o => { if (done.has(o.id)) return; const dx = o.x - cur.x, dy = o.y - cur.y, d2 = dx * dx + dy * dy; if (d2 < bd) { bd = d2; best = o; } });
+        query(cur.x, cur.y, 180, o => { if (done.has(o.id) || o.prop) return; const dx = o.x - cur.x, dy = o.y - cur.y, d2 = dx * dx + dy * dy; if (d2 < bd) { bd = d2; best = o; } });
         cur = best;
       }
       R.fx.push({ k: 'zap', pts, t: 0, max: 0.22, c: WEAPONS.chain.color, w: s.mult ? 4 : 2.5 });
       sfx('zap'); break;
     }
     case 'fireflies': {
-      for (let i = 0; i < s.count; i++) shoot(w, rnd() * TAU, s.speed, 6 * A, dm, s.pierce, s.dur);
+      for (let i = 0; i < s.count + st.amount; i++) shoot(w, rnd() * TAU, s.speed * st.tempo, 6 * A, dm, s.pierce, s.dur * st.tempo);
       break;
     }
     case 'lance': {
@@ -362,7 +421,7 @@ function fire(w) {
     }
     case 'ember': {
       const pool = nearestN(P.x, P.y, R.viewR * 0.9, 40);
-      for (let i = 0; i < s.count; i++) {
+      for (let i = 0; i < s.count + st.amount; i++) {
         let x, y; const e = pool.length ? pool[Math.floor(rnd() * pool.length)] : null;
         if (e) { x = e.x; y = e.y; } else { const a = rnd() * TAU, d = 80 + rnd() * 220; x = P.x + Math.cos(a) * d; y = P.y + Math.sin(a) * d; }
         R.zones.push({ k: 'meteor', x, y, r: 58 * A, t: 0.55 + i * 0.12, max: 0.55 + i * 0.12, dmg: dm, burn: s.burn });
@@ -370,7 +429,7 @@ function fire(w) {
       break;
     }
     case 'frost': {
-      const rad = 78 * A;
+      const rad = 92 * A;
       query(P.x, P.y, rad + 60, e => {
         const dx = e.x - P.x, dy = e.y - P.y; if (dx * dx + dy * dy > (rad + e.r) ** 2) return;
         e.slowT = 0.8; e.slow = Math.min(0.8, s.slow); if (s.freeze && !e.boss && rnd() < s.freeze) e.freezeT = 1.5;
@@ -378,16 +437,51 @@ function fire(w) {
       });
       break;
     }
+    case 'disc': {
+      const n = s.count + st.amount, tg = nearestN(P.x, P.y, 600, n), sp = s.speed * st.tempo, out = s.dur * st.tempo;
+      for (let i = 0; i < n; i++) {
+        let a;
+        if (tg.length) { const e = tg[i % tg.length]; a = Math.atan2(e.y - P.y, e.x - P.x) + (i >= tg.length ? (i - tg.length + 1) * 0.7 : 0); }
+        else a = Math.atan2(P.fy, P.fx) + i * TAU / n;
+        R.proj.push({ x: P.x, y: P.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: 11 * A, dmg: dm, pierce: 9999, life: out * 4 + 1, wid: 'disc', hit: new Set(), kind: 'disc', c: s.eclipse ? '#ffe9a6' : WEAPONS.disc.color, disc: true, out, out0: out, sp, ux: Math.cos(a), uy: Math.sin(a), rs: 0, back: false });
+      }
+      sfx('disc'); break;
+    }
+    case 'mine': {
+      let mines = 0; for (const z of R.zones) if (z.k === 'mine') mines++;
+      const n = s.count + st.amount;
+      for (let i = 0; i < n && mines < 36; i++, mines++) {
+        const a = rnd() * TAU, d = i === 0 ? 10 : 40 + rnd() * 80;
+        R.zones.push({ k: 'mine', x: P.x + Math.cos(a) * d, y: P.y + Math.sin(a) * d, r: 72 * A, tr: 24, arm: 0.35, t: s.dur * st.tempo, max: s.dur * st.tempo, dmg: dm, shards: s.shards || 0, ph: rnd() * TAU });
+      }
+      break;
+    }
   }
 }
 function updateWeapons(dt) {
   const P = R.P, st = R.st;
   for (const w of R.weapons) {
+    if (w.id === 'prism') {
+      // Beams of light sweep around the spark and burn everything they cross.
+      const s = w.s, A = s.area * st.area, L = 240 * A, Wd = 18 * A, n = s.count + st.amount, dm = s.dmg * st.might;
+      w.ang += s.speed * st.tempo * dt / Math.sqrt(st.cd); w.n = n; w.L = L; w.W = Wd;
+      query(P.x, P.y, L + 40, e => {
+        if (e.prT > R.t) return;
+        const dx = e.x - P.x, dy = e.y - P.y, d = Math.hypot(dx, dy) || 1; if (d > L + e.r) return;
+        const ea = Math.atan2(dy, dx);
+        for (let i = 0; i < n; i++) {
+          let da = ea - (w.ang + i * TAU / n); da = ((da + Math.PI) % TAU + TAU) % TAU - Math.PI;
+          if (Math.abs(da) > Math.PI / 2) continue;
+          if (Math.abs(Math.sin(da)) * d < Wd / 2 + e.r) { e.prT = R.t + 0.25; hit(e, dm, 'prism', 40, dx / d, dy / d); break; }
+        }
+      });
+      continue;
+    }
     if (w.id === 'orbit') {
-      const s = w.s, A = s.area * st.area, rad = 62 * A + 12, fr = 11 * A, dm = s.dmg * st.might;
-      w.ang += s.speed * dt / Math.sqrt(st.cd); w.pts.length = 0;
-      for (let i = 0; i < s.count; i++) {
-        const a = w.ang + i / s.count * TAU, x = P.x + Math.cos(a) * rad, y = P.y + Math.sin(a) * rad; w.pts.push(x, y);
+      const s = w.s, A = s.area * st.area, rad = 62 * A + 12, fr = 11 * A, dm = s.dmg * st.might, n = s.count + st.amount;
+      w.ang += s.speed * st.tempo * dt / Math.sqrt(st.cd); w.pts.length = 0;
+      for (let i = 0; i < n; i++) {
+        const a = w.ang + i / n * TAU, x = P.x + Math.cos(a) * rad, y = P.y + Math.sin(a) * rad; w.pts.push(x, y);
         query(x, y, fr + 60, e => {
           if (e.orbT > R.t) return; const dx = e.x - x, dy = e.y - y;
           if (dx * dx + dy * dy < (fr + e.r) ** 2) { e.orbT = R.t + 0.5; const d = Math.hypot(e.x - P.x, e.y - P.y) || 1; hit(e, dm, 'orbit', 120, (e.x - P.x) / d, (e.y - P.y) / d); }
@@ -411,6 +505,18 @@ function updateProj(dt) {
         const na = cur + Math.max(-7 * dt, Math.min(7 * dt, da)); p.vx = Math.cos(na) * p.sp; p.vy = Math.sin(na) * p.sp;
       }
     }
+    if (p.disc) {
+      // Out, slowing down, then back to the spark; every enemy can be hit on the way out and again on the way back.
+      const P = R.P;
+      p.out -= dt;
+      if (p.out > 0) { const v = p.sp * (0.3 + 0.7 * p.out / p.out0); p.vx = p.ux * v; p.vy = p.uy * v; }
+      else {
+        if (!p.back) { p.back = true; p.hit.clear(); }
+        const dx = P.x - p.x, dy = P.y - p.y, d = Math.hypot(dx, dy) || 1;
+        p.rs = Math.min(p.sp * 1.5, p.rs + p.sp * 2.4 * dt); p.vx = dx / d * p.rs; p.vy = dy / d * p.rs;
+        if (d < P.r + 12) p.life = 0;
+      }
+    }
     p.x += p.vx * dt; p.y += p.vy * dt;
     query(p.x, p.y, p.r + 64, e => {
       if (p.pierce <= 0 || p.hit.has(e.id)) return;
@@ -423,7 +529,7 @@ function updateProj(dt) {
   for (const b of R.eproj) {
     b.life -= dt; b.x += b.vx * dt; b.y += b.vy * dt;
     const dx = b.x - P.x, dy = b.y - P.y;
-    if (dx * dx + dy * dy < (b.r + P.r) ** 2) { b.life = 0; hurt(b.dmg); }
+    if (dx * dx + dy * dy < (b.r + P.r) ** 2) { b.life = 0; hurt(b.dmg); if (b.ice && !R.god) P.slowT = 1.2; }
   }
   compact(R.eproj, b => b.life > 0);
 }
@@ -435,6 +541,16 @@ function updateZones(dt) {
       R.fx.push({ k: 'boom', x: z.x, y: z.y, r: z.r, t: 0, max: 0.35, c: WEAPONS.ember.color });
       burst(z.x, z.y, '#ffb04a', 10, 220); sfx('boom'); R.shake = Math.max(R.shake, 2.5);
       if (z.burn) R.zones.push({ k: 'burn', x: z.x, y: z.y, r: z.r * 0.9, t: 2.6, max: 2.6, tick: 0, dmg: z.dmg * 0.3 });
+    } else if (z.k === 'mine') {
+      z.arm -= dt; let trig = z.t <= 0;
+      if (!trig && z.arm <= 0) query(z.x, z.y, z.tr + 50, e => { if (trig || e.prop) return; const dx = e.x - z.x, dy = e.y - z.y; if (dx * dx + dy * dy < (z.tr + e.r) ** 2) trig = true; });
+      if (trig) {
+        z.t = 0;
+        query(z.x, z.y, z.r + 60, e => { const dx = e.x - z.x, dy = e.y - z.y, d = Math.hypot(dx, dy) || 1; if (d < z.r + e.r) hit(e, z.dmg, 'mine', 220, dx / d, dy / d); });
+        R.fx.push({ k: 'boom', x: z.x, y: z.y, r: z.r, t: 0, max: 0.35, c: WEAPONS.mine.color });
+        burst(z.x, z.y, '#ff9ae8', 10, 240); sfx('mine');
+        for (let i = 0; i < z.shards; i++) { const a = i / z.shards * TAU + z.ph; R.proj.push({ x: z.x, y: z.y, vx: Math.cos(a) * 380, vy: Math.sin(a) * 380, r: 5, dmg: z.dmg * 0.45, pierce: 2, life: 0.6, wid: 'mine', hit: new Set(), kind: 'star', c: WEAPONS.mine.color, home: false, sp: 380 }); }
+      }
     } else if (z.k === 'burn') {
       z.tick -= dt;
       if (z.tick <= 0) { z.tick = 0.4; query(z.x, z.y, z.r + 60, e => { const dx = e.x - z.x, dy = e.y - z.y; if (dx * dx + dy * dy < (z.r + e.r) ** 2) hit(e, z.dmg, 'ember', 0, 0, 0); }); }
@@ -447,7 +563,7 @@ function updateZones(dt) {
 function hurt(dmg) {
   const P = R.P; if (P.inv > 0 || R.god || R.won) return;
   dmg = Math.max(1, dmg - R.st.armor);
-  P.hp -= dmg; P.inv = dmg >= 12 ? 0.45 : 0.12; P.hurt = 0.25; R.shake = Math.max(R.shake, 4); sfx('hurt');
+  P.hp -= dmg; R.lastHurt = R.t; P.inv = dmg >= 12 ? 0.45 : 0.12; P.hurt = 0.25; R.shake = Math.max(R.shake, 4); sfx('hurt');
   if (P.hp <= 0) {
     if (P.revives > 0) {
       P.revives--; P.hp = R.st.maxHp * 0.6; P.inv = 2;
@@ -494,11 +610,15 @@ function collect(k) {
   const P = R.P;
   if (k.k === 'coin') { R.coins += k.v; sfx('pick'); }
   else if (k.k === 'heart') { P.hp = Math.min(R.st.maxHp, P.hp + 30); sfx('pick'); burst(P.x, P.y, '#ff6b8a', 10, 120); }
+  else if (k.k === 'clock') {
+    for (const e of R.enemies) { if (e.dead || e.prop) continue; if (e.boss) { e.slowT = 5; e.slow = 0.6; } else e.freezeT = 5; }
+    R.flash = 0.2; sfx('clock'); emit('clock');
+  }
   else if (k.k === 'magnet') { for (const g of R.gems) g.mag = true; for (const c of R.drops) if (c.k === 'coin') c.mag = true; sfx('pick'); }
   else if (k.k === 'bomb') {
     R.flash = 0.35; R.shake = Math.max(R.shake, 10); sfx('bomb'); R.bombs++;
     const vr2 = R.viewR * R.viewR;
-    for (const e of R.enemies) { if (e.dead) continue; const dx = e.x - P.x, dy = e.y - P.y; if (dx * dx + dy * dy < vr2) { if (e.boss) hit(e, e.maxHp * 0.05, 'bomb', 0, 0, 0); else kill(e); } }
+    for (const e of R.enemies) { if (e.dead || e.prop) continue; const dx = e.x - P.x, dy = e.y - P.y; if (dx * dx + dy * dy < vr2) { if (e.boss) hit(e, e.maxHp * 0.05, 'bomb', 0, 0, 0); else kill(e); } }
   } else if (k.k === 'chest') {
     const items = openChest(k.v); sfx('chest');
     burst(k.x, k.y, '#ffd84a', 30, 260);
@@ -510,7 +630,7 @@ function collect(k) {
 /* ---------------- autopilot (attract mode and tests) ---------------- */
 function autopilot() {
   const P = R.P; let ax = 0, ay = 0;
-  query(P.x, P.y, 230, e => { const dx = P.x - e.x, dy = P.y - e.y, d2 = dx * dx + dy * dy + 1, d = Math.sqrt(d2), w = ((e.r + 46) ** 2) / d2; ax += dx / d * w; ay += dy / d * w; });
+  query(P.x, P.y, 230, e => { if (e.prop) return; const dx = P.x - e.x, dy = P.y - e.y, d2 = dx * dx + dy * dy + 1, d = Math.sqrt(d2), w = ((e.r + 46) ** 2) / d2; ax += dx / d * w; ay += dy / d * w; });
   for (const b of R.eproj) { const dx = P.x - b.x, dy = P.y - b.y, d2 = dx * dx + dy * dy + 1; if (d2 < 160 * 160) { const d = Math.sqrt(d2), w = 1600 / d2; ax += dx / d * w; ay += dy / d * w; } }
   let best = null, bd = 560 * 560;
   for (let i = 0; i < R.gems.length; i += 2) { const g = R.gems[i], dx = g.x - P.x, dy = g.y - P.y, d2 = dx * dx + dy * dy; if (d2 < bd) { bd = d2; best = g; } }
@@ -533,8 +653,12 @@ export function step(dt, ix, iy, auto) {
   const il = Math.hypot(ix, iy); if (il > 1) { ix /= il; iy /= il; }
   P.moving = il > 0.1;
   if (P.moving) { const l = Math.hypot(ix, iy); P.fx = ix / l; P.fy = iy / l; }
-  P.x += ix * R.st.speed * dt; P.y += iy * R.st.speed * dt;
-  P.inv -= dt; P.hurt = Math.max(0, P.hurt - dt);
+  const spd = R.st.speed * (P.slowT > 0 ? 0.72 : 1);
+  P.ice = R.sd.ice && onIce(P.x, P.y);
+  if (P.ice) { const k = 1 - Math.exp(-2.4 * dt); P.vx += (ix * spd * 1.15 - P.vx) * k; P.vy += (iy * spd * 1.15 - P.vy) * k; } // slippery ice
+  else { P.vx = ix * spd; P.vy = iy * spd; }
+  P.x += P.vx * dt; P.y += P.vy * dt;
+  P.inv -= dt; P.hurt = Math.max(0, P.hurt - dt); P.slowT -= dt;
   P.hp = Math.min(R.st.maxHp, P.hp + R.st.regen * dt);
   if (!R.won) spawner(dt);
   updateEnemies(dt);
@@ -544,7 +668,7 @@ export function step(dt, ix, iy, auto) {
   updateZones(dt);
   // Touching enemies hurts.
   query(P.x, P.y, P.r + 70, e => {
-    if (e.hitCd > 0) return; const dx = e.x - P.x, dy = e.y - P.y;
+    if (e.hitCd > 0 || e.prop) return; const dx = e.x - P.x, dy = e.y - P.y;
     if (dx * dx + dy * dy < (e.r + P.r - 3) ** 2) { e.hitCd = e.boss ? 1 : 0.75; hurt(e.dmg); }
   });
   compact(R.enemies, e => !e.dead);
